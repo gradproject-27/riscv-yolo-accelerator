@@ -97,7 +97,7 @@ Batch-norm is folded into the convolution weights offline, so neither side compu
 |---|---|---|---|---|
 | 1 | **Reference inference** | Darknet (AlexeyAB), GCC, Python | Reference detections + feature maps | ✅ Done |
 | 2 | **Golden vectors** | Darknet dumps, Python + NumPy, C | INT8 inputs, weights, biases, expected outputs per layer | ✅ Done |
-| 3 | **Software baseline on the E203** | RISC-V GCC, Hummingbird SDK, Icarus/Verilator | Inference time, cycles, detections on the E203 | 🟡 In progress: E203 flow working (1+1, 2D convolution); full C INT8 engine port is next |
+| 3 | **Software baseline on the E203** | RISC-V GCC, Hummingbird SDK, Icarus/Verilator | Inference time, cycles, detections on the E203 | 🟡 In progress: C INT8 engine ported to the E203 (16 MiB DTCM sim), bit-exact slices on the RTL, full network measured at ~82.5 G cycles ([software/e203_yolo](software/e203_yolo/README.md)) |
 | 4 | **RTL accelerator** | Verilog / SystemVerilog, ModelSim / Verilator, cocotb (optional) | Verified MAC/PE, systolic array, buffers | ⬜ Planned |
 | 5 | **Integration and evaluation** | Vivado, Hummingbird SDK, Python | mAP, latency, FPS, LUT/FF/BRAM/DSP | ⬜ Planned |
 
@@ -192,10 +192,13 @@ riscv-yolo-accelerator/
 │   ├── e203_baremetal/                programs for the E203 core (see its README)
 │   │   ├── add/                       1 + 1 with a minimal startup file
 │   │   └── conv2d_sim/                5×5 * 3×3 convolution with cycle counters (Hummingbird SDK)
+│   ├── e203_yolo/                     the INT8 engine ported to the E203 with a 16 MiB DTCM (see its README)
 │   └── datasets/coco2017/             200 COCO val2017 calibration images + selection script
 ├── verification/
-│   └── e203_sim/                      run.sh, tb_monitor.v, GTKWave view for the E203 RTL
-└── hardware/                          RTL for the accelerator (to be added)
+│   ├── e203_sim/                      run.sh, tb_monitor.v, GTKWave view for the E203 RTL
+│   └── e203_yolo_sim/                 run.sh, tb_yolo.v for the 16 MiB-DTCM E203
+└── hardware/
+    └── e203_yolo/rtl/                 copy of the E203 RTL with a 16 MiB DTCM (accelerator RTL to be added)
 ```
 
 ---
@@ -373,7 +376,8 @@ pass value at `0x90001000`) and the UART bytes of `printf`.
 | e203_hbirdv2 | commit `9f3e34f` (2025-08-06) | E203 core + SoC RTL, testbench |
 | Icarus Verilog | 11.0 | RTL simulation |
 | GTKWave | 3.3.104 | waveforms |
-| Verilator | installed, not used yet | faster RTL simulation (planned) |
+| Verilator | 4.038 | fast RTL simulation of the E203 YOLO port (~150× Icarus) |
+| QuestaSim | 2021.2 | RTL simulation (~45× Icarus) |
 | Vivado | — | FPGA synthesis (planned) |
 
 ---
@@ -385,6 +389,7 @@ pass value at `0x90001000`) and the UART bytes of `printf`.
 | [docs/yolov3_tiny_int8_workflow.md](docs/yolov3_tiny_int8_workflow.md) | Step-by-step host workflow: build Darknet, dump layers, Python Float32/INT8, C engine, compare, visualize, troubleshooting |
 | [docs/E203_SIMULATION_REPORT.md](docs/E203_SIMULATION_REPORT.md) | Running C on the E203 RTL: setup, the 13 problems hit and their fixes, results, cycle breakdown |
 | [software/e203_baremetal/README.md](software/e203_baremetal/README.md) | The E203 programs, tested versions, how to build and run |
+| [software/e203_yolo/README.md](software/e203_yolo/README.md) | YOLOv3-tiny INT8 engine ported to the E203 with a 16 MiB DTCM: memory map, testbench, how to run, results |
 | [verification/e203_sim/README.md](verification/e203_sim/README.md) | The simulation script and monitor, how a run ends |
 | [docs/GP_Progress_RISCV_YOLOv3tiny.pdf](docs/GP_Progress_RISCV_YOLOv3tiny.pdf) | Progress report slides |
 | docs/RISC-V-based YOLOv3-tiny acceleration … .pdf | Base paper |
@@ -421,7 +426,7 @@ pass value at `0x90001000`) and the UART bytes of `printf`.
 - [x] E203 toolchain + RTL simulation flow; small C programs pass on the E203
 - [x] Software convolution baseline on the E203 (cycle-accurate counters)
 - [ ] Cross-compile and run the full C INT8 engine on the E203 (fit weights/arena in memory)
-- [ ] Move E203 simulation to Verilator for whole-layer runs
+- [x] Move E203 simulation to Verilator for whole-layer runs (software/e203_yolo, `SIM=verilator`)
 - [ ] Design and verify the MAC/PE and systolic array RTL
 - [ ] NICE custom instructions + C driver; replace software convolution with the accelerator
 - [ ] FPGA build (Artix-7 XC7A200T) and on-board measurements: latency, FPS, mAP, LUT/FF/BRAM/DSP

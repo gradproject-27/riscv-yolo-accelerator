@@ -11,3 +11,14 @@ software/e203_baremetal/**/*.o
 software/e203_baremetal/**/*.o.d
 # E203 simulation outputs (compiled simulator, waveforms, logs)
 verification/e203_sim/build/
+# E203 YOLO port build outputs (software/e203_yolo) and its simulation
+software/e203_yolo/build/
+software/e203_yolo/**/*.o
+software/e203_yolo/**/*.o.d
+software/e203_yolo/e203_yolo.elf
+software/e203_yolo/e203_yolo.verilog
+software/e203_yolo/e203_yolo.dump
+software/e203_yolo/e203_yolo.dasm
+software/e203_yolo/e203_yolo.hex
+software/e203_yolo/e203_yolo.map
+verification/e203_yolo_sim/build/
