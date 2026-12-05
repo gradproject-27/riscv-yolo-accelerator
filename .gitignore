@@ -22,3 +22,5 @@ software/e203_yolo/e203_yolo.dasm
 software/e203_yolo/e203_yolo.hex
 software/e203_yolo/e203_yolo.map
 verification/e203_yolo_sim/build/
+# E203 software baseline (layerbench): generated images, programs, logs
+software/e203_baseline/build/

@@ -255,7 +255,7 @@ make distclean                        # remove all build outputs
 `make clean` only removes the SDK objects; `make distclean` removes everything generated.
 Changing `MODE`, `SMOKE_*` or `PROF_*` rebuilds the program automatically.
 
-### 6.6 Estimate the full network (profile mode, ~45 min in Verilator)
+### 6.6 Estimate the full network (profile mode, ~5 min in Verilator)
 
 ```bash
 make sim MODE=profile MAX_CYCLES=2000000000 HEARTBEAT=0
@@ -263,6 +263,11 @@ make sim MODE=profile MAX_CYCLES=2000000000 HEARTBEAT=0
 
 Prints, for every layer, the measured cycles and the cycles scaled to the whole layer, then
 `estimated full-network forward cycles`. Results: [§7.3](#73-full-network-time).
+
+Conv, maxpool and upsample layers all run a slice (`PROF_OC` channels × `PROF_ROWS` rows) that is
+scaled up; route runs in full. Before maxpool was sliced too, the run took ~45 min, ~88% of it in
+the maxpool layers (0.4% of the network time). The estimate barely changes (81.14 G vs 81.2 G).
+For exact per-layer numbers checked bit-exact, see `software/e203_baseline/`.
 
 ### 6.7 Full network on the RTL
 
@@ -353,7 +358,7 @@ log, before the testbench lines; that is a simulator output-buffering artifact, 
 Measured on the E203 RTL (Verilator) with `make sim MODE=profile`: every layer runs; each
 conv layer computes 1 output channel × 4 rows and is scaled up to the whole layer (conv cost is
 the same for every channel and every row, and the padded border rows are counted exactly);
-maxpool, upsample and route run in full.
+maxpool, upsample and route ran in full in this measurement (they are sliced too now, §6.6).
 
 | Layer | Type | MACs | Cycles (full layer) | Cycles/MAC | Share |
 |---|---|---:|---:|---:|---:|

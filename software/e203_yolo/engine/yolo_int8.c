@@ -127,12 +127,23 @@ static void conv_layer(const layer_t *L, const int8_t *in, int8_t *out, const in
     }
 }
 
+/* E203 PORT: in profile mode maxpool and upsample are sliced like conv (YOLO_LIMIT_OC channels x
+ * YOLO_LIMIT_ROWS rows; main.c scales the time up). Outside profile mode these macros expand to
+ * the original loop bounds, so smoke/full builds are unchanged. */
+#ifdef YOLO_PROFILE
+#define PROF_CH(n)   ((YOLO_LIMIT_OC   > 0 && YOLO_LIMIT_OC   < (n)) ? YOLO_LIMIT_OC   : (n))
+#define PROF_ROWS(n) ((YOLO_LIMIT_ROWS > 0 && YOLO_LIMIT_ROWS < (n)) ? YOLO_LIMIT_ROWS : (n))
+#else
+#define PROF_CH(n)   (n)
+#define PROF_ROWS(n) (n)
+#endif
+
 static void maxpool_layer(const layer_t *L, const int8_t *in, int8_t *out)
 {
     const int lp = L->pad / 2;                  /* darknet: pad split left = pad/2, rest on the right/bottom */
     int c, oy, ox, ky, kx;
-    for (c = 0; c < L->c_in; c++)
-        for (oy = 0; oy < L->h_out; oy++)
+    for (c = 0; c < PROF_CH(L->c_in); c++)
+        for (oy = 0; oy < PROF_ROWS(L->h_out); oy++)
             for (ox = 0; ox < L->w_out; ox++) {
                 int m = -128;
                 for (ky = 0; ky < L->k; ky++) {
@@ -154,8 +165,8 @@ static void upsample_layer(const layer_t *L, const int8_t *in, int8_t *out)
 {
     const int s = L->stride;
     int c, y, x;
-    for (c = 0; c < L->c_in; c++)
-        for (y = 0; y < L->h_out; y++)
+    for (c = 0; c < PROF_CH(L->c_in); c++)
+        for (y = 0; y < PROF_ROWS(L->h_out); y++)
             for (x = 0; x < L->w_out; x++)
                 out[((size_t)c * L->h_out + y) * L->w_out + x] = in[((size_t)c * L->h_in + y / s) * L->w_in + x / s];
 }

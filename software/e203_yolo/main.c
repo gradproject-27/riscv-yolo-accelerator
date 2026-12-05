@@ -131,6 +131,15 @@ static uint64_t scale_conv(const layer_t *L, uint64_t slice_cycles)
     }
     return slice_cycles * (uint64_t)L->c_out * v_full / ((uint64_t)o_run * v_slice);
 }
+
+/* scale a maxpool/upsample slice (YOLO_LIMIT_OC channels x YOLO_LIMIT_ROWS rows, see
+ * PROF_CH/PROF_ROWS in engine/yolo_int8.c) up to the whole layer */
+static uint64_t scale_slice(const layer_t *L, uint64_t slice_cycles)
+{
+    const int c_run  = (YOLO_LIMIT_OC   > 0 && YOLO_LIMIT_OC   < L->c_in)  ? YOLO_LIMIT_OC   : L->c_in;
+    const int oh_run = (YOLO_LIMIT_ROWS > 0 && YOLO_LIMIT_ROWS < L->h_out) ? YOLO_LIMIT_ROWS : L->h_out;
+    return slice_cycles * (uint64_t)L->c_in * L->h_out / ((uint64_t)c_run * oh_run);
+}
 #endif
 
 static const char *layer_name(int t)
@@ -154,14 +163,15 @@ static void on_layer(int idx, const int8_t *out, size_t n, void *user)
     BARRIER();
 #if PROFILE
     {
-        const uint64_t est = (L->type == L_CONV) ? scale_conv(L, dc) : dc;
+        const int sliced = (L->type == L_MAXPOOL || L->type == L_UPSAMPLE);
+        const uint64_t est = (L->type == L_CONV) ? scale_conv(L, dc) : sliced ? scale_slice(L, dc) : dc;
         r->est_cycles += est;
         r->fwd_cycles += dc;
         printf("layer %2d %-5s measured ", idx, layer_name(L->type));
         print_u64(dc);
         printf("  -> full layer ");
         print_u64(est);
-        printf("%s\n", L->type == L_CONV ? "  (scaled)" : "");
+        printf("%s\n", (L->type == L_CONV || sliced) ? "  (scaled)" : "");
         (void)n; (void)out; (void)di; (void)crc; (void)want; (void)ok;
     }
 #elif SMOKE
