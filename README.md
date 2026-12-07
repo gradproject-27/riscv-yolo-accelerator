@@ -5,8 +5,10 @@ core, with the convolution layers offloaded to a custom **systolic-array acceler
 through the E203's **NICE** custom-instruction interface, targeting a Xilinx **Artix-7
 XC7A200T** FPGA.
 
-**Graduation project, Electronics and Communications Engineering, Faculty of Engineering, Cairo
-University, Class of 2027 (EECE27).**
+**Graduation project, Electronics and Electrical Communications Engineering, Faculty of
+Engineering, Cairo University, Class of 2027 (EECE27).**
+
+**Progress summary (slides, PDF):** [docs/RISC-V YOLOv3-Tiny Progress Summary.pdf](docs/RISC-V%20YOLOv3-Tiny%20Progress%20Summary.pdf)
 
 | | |
 |---|---|
@@ -97,9 +99,11 @@ Batch-norm is folded into the convolution weights offline, so neither side compu
 |---|---|---|---|---|
 | 1 | **Reference inference** | Darknet (AlexeyAB), GCC, Python | Reference detections + feature maps | ✅ Done |
 | 2 | **Golden vectors** | Darknet dumps, Python + NumPy, C | INT8 inputs, weights, biases, expected outputs per layer | ✅ Done |
-| 3 | **Software baseline on the E203** | RISC-V GCC, Hummingbird SDK, Icarus/Verilator | Inference time, cycles, detections on the E203 | 🟡 In progress: C INT8 engine ported to the E203 (16 MiB DTCM sim), bit-exact slices on the RTL, full network measured at ~82.5 G cycles ([software/e203_yolo](software/e203_yolo/README.md)) |
-| 4 | **RTL accelerator** | Verilog / SystemVerilog, ModelSim / Verilator, cocotb (optional) | Verified MAC/PE, systolic array, buffers | ⬜ Planned |
-| 5 | **Integration and evaluation** | Vivado, Hummingbird SDK, Python | mAP, latency, FPS, LUT/FF/BRAM/DSP | ⬜ Planned |
+| 3 | **Software baseline on the E203** | RISC-V GCC, Hummingbird SDK, Verilator / QuestaSim / Icarus | Inference time, cycles, detections on the E203 | ✅ Done: the full C INT8 engine runs on the E203 RTL (16 MiB DTCM), every layer bit-exact; one frame = **81.21 G cycles** ([§5.3](#53-full-yolov3-tiny-on-the-e203-software-baseline), [software/e203_yolo](software/e203_yolo/README.md), [software/e203_baseline](software/e203_baseline/README.md)) |
+| 4 | **Accelerator architecture** | Paper, block diagrams, cycle models | RISC-V + convolution accelerator on the E203 NICE interface: buffers, custom instructions | ⬜ Next |
+| 5 | **RTL design** | Verilog / SystemVerilog, Verilator / QuestaSim, cocotb (optional) | RTL of each accelerator module, each verified against the golden data | ⬜ Planned |
+| 6 | **Integration and profiling evaluation** | Hummingbird SDK, the per-layer bit-exact tests, Python | Speed-up, latency, FPS and accuracy vs. the 81.21 G-cycle baseline; heaviest layers (12, 21) first | ⬜ Planned |
+| 7 | **ASIC flow** | — | After the accelerator design is complete | ⬜ Planned |
 
 ---
 
@@ -119,7 +123,8 @@ flowchart LR
 1. **Python Float32 = Darknet:** all 24 layers match (relative error 1e-7 to 3e-6).
 2. **C INT8 = Python INT8:** every layer is bit-exact.
 3. **C decode + NMS = Python:** same detections, probability difference 0.0000.
-4. **E203:** the bare-metal flow is proven with small programs; the C INT8 engine is the next to run there.
+4. **E203:** the same C INT8 engine runs on the E203 RTL. Every layer is bit-exact against the Python
+   golden output (88 per-layer tests), and decode + NMS gives the same 6 detections.
 
 ---
 
@@ -165,6 +170,55 @@ in Icarus Verilog. Full write-up: [docs/E203_SIMULATION_REPORT.md](docs/E203_SIM
   whole-run cycle counts mostly measure startup and printing. **Use the section counters when
   comparing hardware against software.**
 
+### 5.3 Full YOLOv3-tiny on the E203 (software baseline)
+
+The C INT8 engine was ported to bare metal and runs on a copy of the E203 RTL whose data memory
+(DTCM) was enlarged from 64 KiB to **16 MiB** (`hardware/e203_yolo`, one line in `config.v`); the
+program (~32 KB) fits in the unchanged 64 KiB ITCM. Weights (8.4 MiB), biases, input image,
+activation arena (3.5 MiB) and a result mailbox sit at fixed DTCM addresses
+([software/e203_yolo/memmap.h](software/e203_yolo/memmap.h)).
+
+| Measurement | Result |
+|---|---|
+| Correctness | Every layer bit-exact vs. Python INT8 (CRC-32 per layer); decode + NMS: same 6 detections on the E203 RTL (94,050 cycles) |
+| Smoke test | One whole layer-0 output channel on the RTL: 130,428,380 cycles, bit-exact |
+| Work per frame | 2.78 G multiply-accumulates (MACs), 24 layers |
+| **Cycles per frame** | **81.21 G** (sum of exact per-layer RTL runs) ≈ **29 cycles per MAC** |
+| Time per frame | 82 min at 16.5 MHz, 812 s at 100 MHz |
+| Where the time goes | Convolution 99.5%; **layer 12 (24.26 G, 30%) and layer 21 (16.94 G, 21%) are half the frame**, then layers 10 and 14 (6.07 G each) and 8 (5.65 G) |
+| Why so slow | E203 `mul` ≈ 17 cycles, `div` ≈ 33 cycles, single-issue core, index math in the inner loop |
+
+**How the frame time was measured without simulating a whole frame.** A full frame would take
+~6–8 days even in Verilator, so it was never run in one piece. Two quick methods were used
+instead; both rely on the E203 having no cache (single-cycle TCM), so cycles grow exactly with
+the work:
+
+1. **Profiling** (`make sim MODE=profile`, ~5 min): every layer computes a small slice (conv:
+   1 output channel × 4 rows; maxpool/upsample: a few channels and rows), its cycles are measured
+   with `mcycle` and scaled up to the whole layer → **81.14 G cycles**.
+2. **Exact per-layer measurement** ([software/e203_baseline](software/e203_baseline/README.md)):
+   each layer runs alone on the RTL, fed with its golden input, for its first and last full output
+   channel (× number of channels). **88 tests, all bit-exact** (first and last channel of all 13
+   conv and 6 maxpool layers, padding, upsample, route, decode + NMS) → **81.21 G cycles**. The
+   profiling estimate is within 0.1%.
+
+The whole frame chained layer to layer is checked with the same C code on the PC
+(`make host MODE=full`): every layer's CRC-32 equals the Python golden one, same 6 detections.
+
+**Simulators** (same RTL, same testbench, identical cycle counts):
+
+| Simulator | Speed | One full frame (81 G cycles) |
+|---|---|---|
+| Icarus Verilog 11 | ~1,000 cycles/s | ~2.6 years |
+| QuestaSim 2021.2 | ~46,000 cycles/s | ~20 days |
+| **Verilator 4.038** (used for all runs) | ~110,000–150,000 cycles/s | ~6–8 days |
+
+**Base paper comparison.** The paper reports 52.84 ms per frame at 100 MHz (≈ 5.3 M cycles) for
+the software-only E203. For 2.78 G MACs that is ~500 MACs per cycle, impossible in software on a
+core that needs ~29 cycles per MAC, so the paper most likely measures a reduced workload. We use
+its **ratios** as targets (4.89× on convolution, 2.34× end to end); 81.21 G cycles is the
+baseline our accelerator is measured against.
+
 ---
 
 ## 6. Repository layout
@@ -176,6 +230,7 @@ riscv-yolo-accelerator/
 │   ├── yolov3_tiny_int8_workflow.md   host workflow: Darknet → Python → C (step-by-step commands)
 │   ├── E203_SIMULATION_REPORT.md      running C on the E203 RTL: steps, problems, fixes, results
 │   ├── GP_Progress_RISCV_YOLOv3tiny.pdf   progress report (slides)
+│   ├── RISC-V YOLOv3-Tiny Progress Summary.pdf   progress summary up to the E203 software baseline (slides)
 │   └── RISC-V-based YOLOv3-tiny acceleration ... .pdf   base paper
 ├── software/
 │   ├── reference/
@@ -193,10 +248,11 @@ riscv-yolo-accelerator/
 │   │   ├── add/                       1 + 1 with a minimal startup file
 │   │   └── conv2d_sim/                5×5 * 3×3 convolution with cycle counters (Hummingbird SDK)
 │   ├── e203_yolo/                     the INT8 engine ported to the E203 with a 16 MiB DTCM (see its README)
+│   ├── e203_baseline/                 exact per-layer cycle measurement on the RTL, 88 bit-exact tests (see its README)
 │   └── datasets/coco2017/             200 COCO val2017 calibration images + selection script
 ├── verification/
 │   ├── e203_sim/                      run.sh, tb_monitor.v, GTKWave view for the E203 RTL
-│   └── e203_yolo_sim/                 run.sh, tb_yolo.v for the 16 MiB-DTCM E203
+│   └── e203_yolo_sim/                 tb_yolo.v + run scripts for Verilator, QuestaSim and Icarus (16 MiB-DTCM E203)
 └── hardware/
     └── e203_yolo/rtl/                 copy of the E203 RTL with a 16 MiB DTCM (accelerator RTL to be added)
 ```
@@ -212,10 +268,10 @@ riscv-yolo-accelerator/
 | Everything | Ubuntu 22.04 (tested in a VM), `git`, `make`, `gcc` |
 | Python reference + scripts | Python 3 with **NumPy** and **Pillow** (`pip install numpy pillow`) |
 | Darknet reference | `yolov3-tiny.cfg`, `yolov3-tiny.weights`, `coco.names`, test images (see [§13](#13-known-limitations-and-files-not-in-the-repo)) |
-| E203 programs | Nuclei RISC-V GCC 2020.08, `hbird-sdk`, `e203_hbirdv2`, Icarus Verilog, GTKWave |
+| E203 programs | Nuclei RISC-V GCC 2020.08, `hbird-sdk`, `e203_hbirdv2`, Icarus Verilog, GTKWave; **Verilator** for the YOLO engine |
 
 ```bash
-sudo apt install -y git build-essential python3-pip iverilog gtkwave
+sudo apt install -y git build-essential python3-pip iverilog gtkwave verilator
 pip install numpy pillow
 ```
 
@@ -342,6 +398,28 @@ pass value at `0x90001000`) and the UART bytes of `printf`.
 | Section counters | `0x9000_1004` / `_1008` / `_100C` | 3 × 4 B | cycles / instructions / extra cycles reported by the program |
 | UART0 | `0x1001_3000` | — | `printf` output |
 
+The YOLO engine uses its own copy of the E203 with a **16 MiB DTCM** (`0x9000_0000`–`0x90FF_FFFF`);
+its memory map is in [software/e203_yolo/memmap.h](software/e203_yolo/memmap.h).
+
+### 9.5 Run the YOLOv3-tiny engine on the E203
+
+```bash
+export PATH=~/Nuclei/gcc/bin:$PATH
+cd ~/riscv-yolo-accelerator/software/e203_yolo
+
+make sim MODE=smoke                                     # slice of layer 0 on the RTL, bit-exact (seconds)
+make sim MODE=profile MAX_CYCLES=2000000000 HEARTBEAT=0 # whole-frame estimate, every layer sliced (~5 min)
+make host MODE=full                                     # whole frame on the PC: all layers bit-exact, 6 detections
+
+cd ../e203_baseline
+./run_case.sh conv_v0 12 0                              # exact: layer 12, one whole output channel on the RTL
+./run_all.sh                                            # all 88 per-layer tests + summary table
+```
+
+`SIM=verilator` is the default; `SIM=questa` and `SIM=icarus` run the same testbench. Details:
+[software/e203_yolo/README.md](software/e203_yolo/README.md) and
+[software/e203_baseline/README.md](software/e203_baseline/README.md).
+
 ---
 
 ## 10. Key design decisions
@@ -390,8 +468,10 @@ pass value at `0x90001000`) and the UART bytes of `printf`.
 | [docs/E203_SIMULATION_REPORT.md](docs/E203_SIMULATION_REPORT.md) | Running C on the E203 RTL: setup, the 13 problems hit and their fixes, results, cycle breakdown |
 | [software/e203_baremetal/README.md](software/e203_baremetal/README.md) | The E203 programs, tested versions, how to build and run |
 | [software/e203_yolo/README.md](software/e203_yolo/README.md) | YOLOv3-tiny INT8 engine ported to the E203 with a 16 MiB DTCM: memory map, testbench, how to run, results |
+| [software/e203_baseline/README.md](software/e203_baseline/README.md) | Exact per-layer cycle measurement on the RTL (88 bit-exact tests): method, per-layer table, how to run |
 | [verification/e203_sim/README.md](verification/e203_sim/README.md) | The simulation script and monitor, how a run ends |
 | [docs/GP_Progress_RISCV_YOLOv3tiny.pdf](docs/GP_Progress_RISCV_YOLOv3tiny.pdf) | Progress report slides |
+| [docs/RISC-V YOLOv3-Tiny Progress Summary.pdf](docs/RISC-V%20YOLOv3-Tiny%20Progress%20Summary.pdf) | Progress summary slides: stages 1–5, E203 software baseline (81.21 G cycles), next stages |
 | docs/RISC-V-based YOLOv3-tiny acceleration … .pdf | Base paper |
 
 ---
@@ -407,13 +487,16 @@ pass value at `0x90001000`) and the UART bytes of `printf`.
   pass `MODEL=`, `INPUT=` and `REF=` as shown in [§8](#8-running-the-host-int8-pipeline).
 - `make test` overwrites `results/detections/detections_c.txt` on every run; copy it to an
   image-specific name if you want to keep it.
-- The **full** C INT8 engine has only run on the x86 host so far, **not yet on the E203**.
-- E203 simulation in Icarus Verilog is slow (~3 minutes for the tiny convolution). Whole-network
-  runs will need Verilator or the FPGA.
+- A **whole frame has not been simulated in one RTL run** (~6–8 days even in Verilator). Its time
+  comes from the exact per-layer runs (valid because the E203 has no cache); chaining all layers
+  is checked with the same C code on the PC.
+- The 16 MiB DTCM exists only in simulation (the real E203 SoC has 64 KiB); on hardware the
+  weights and feature maps will need external memory or tiling.
+- E203 simulation in Icarus Verilog is slow (~1,000 cycles/s); use Verilator for the YOLO engine.
 - In the E203 simulation log the `printf` text appears twice; this is a logging artifact, not a
   second run (see the E203 report).
-- `hardware/` is empty: the accelerator RTL has not been started, and the team still has to
-  decide whether the E203 RTL is copied into this repo or added as a submodule.
+- `hardware/` holds only the E203 RTL copy with the 16 MiB DTCM; the accelerator RTL has not been
+  started.
 
 ---
 
@@ -425,11 +508,14 @@ pass value at `0x90001000`) and the UART bytes of `printf`.
 - [x] Bare-metal C99 INT8 engine, bit-exact with Python on the host
 - [x] E203 toolchain + RTL simulation flow; small C programs pass on the E203
 - [x] Software convolution baseline on the E203 (cycle-accurate counters)
-- [ ] Cross-compile and run the full C INT8 engine on the E203 (fit weights/arena in memory)
-- [x] Move E203 simulation to Verilator for whole-layer runs (software/e203_yolo, `SIM=verilator`)
-- [ ] Design and verify the MAC/PE and systolic array RTL
-- [ ] NICE custom instructions + C driver; replace software convolution with the accelerator
-- [ ] FPGA build (Artix-7 XC7A200T) and on-board measurements: latency, FPS, mAP, LUT/FF/BRAM/DSP
+- [x] Run the full C INT8 engine on the E203 RTL with a 16 MiB DTCM, bit-exact (software/e203_yolo)
+- [x] Move E203 simulation to Verilator for whole-layer runs (`SIM=verilator`); QuestaSim also supported
+- [x] Profiling mode: whole-frame estimate in ~5 min (81.14 G cycles)
+- [x] Exact per-layer software baseline: **81.21 G cycles per frame**, 88 bit-exact tests (software/e203_baseline)
+- [ ] Accelerator architecture: RISC-V + convolution accelerator on the NICE interface (buffers, custom instructions)
+- [ ] RTL of each accelerator module, verified with the golden data
+- [ ] Integration and profiling evaluation: speed-up, latency, FPS, accuracy (layers 12 and 21 first)
+- [ ] ASIC flow, after the accelerator design is complete
 
 ---
 
